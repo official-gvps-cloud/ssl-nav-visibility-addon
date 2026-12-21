@@ -33,7 +33,7 @@ class SslNavVisibilityModule implements AddonModuleInterface
 
     public function getVersion(): string
     {
-        return '1.0.0';
+        return '1.0.1';
     }
 
     public function getAuthor(): string
@@ -48,13 +48,23 @@ class SslNavVisibilityModule implements AddonModuleInterface
     {
         return [
             [
+                'version' => '1.0.1',
+                'date' => '2026-12-20',
+                'changes' => [
+                    'Only counts SSL products whose module is active and fully configured; reads keyed GoGetSSL credentials.',
+                    'Reuses readiness results within a request; SslNav::resetConditions() clears them.',
+                    'Requires manage_products for the admin menu and hides the SSL link in the Cloudzy dual-layout column.',
+                    'Skips public, legal and standard authentication routes, and hardens the generated stylesheet path.',
+                ],
+            ],
+            [
                 'version' => '1.0.0',
                 'date' => '2026-12-14',
                 'changes' => [
                     'Initial 1.0.0 release: automatic SSL nav hiding based on module readiness and sellable products.',
                     'Admin modes: automatic, always show, always hide.',
-                    'Works with the core client navigation and the Cloudzy theme sidebar and topbar navigation.',
-                    'Collapses an empty Cloudzy nav group when the SSL entry is the only child.',
+                    'Targets the core client SSL link and Cloudzy sidebar and topbar links.',
+                    'Browsers with :has() support also hide direct parent navigation items.',
                 ],
             ],
         ];
@@ -111,7 +121,7 @@ class SslNavVisibilityModule implements AddonModuleInterface
     }
 
     /**
-     * @return array<int, array{label: string, icon: string, url: string}>
+     * @return array<int, array{label: string, icon: string, url: string, permission: string}>
      */
     public function sidebar(): array
     {
@@ -120,6 +130,7 @@ class SslNavVisibilityModule implements AddonModuleInterface
                 'label' => 'SSL Nav Visibility',
                 'icon' => 'lock',
                 'url' => '/admin/config/addons/modules/ssl_nav_visibility',
+                'permission' => 'manage_products',
             ],
         ];
     }
@@ -140,15 +151,20 @@ class SslNavVisibilityModule implements AddonModuleInterface
             : '<span style="display:inline-block;padding:1px 9px;border-radius:999px;background:#dafbe1;color:#1a7f37;font-size:11.5px;font-weight:600;">Shown</span>';
 
         $rows = [
-            ['SSL modules installed', (string) $conditions['module_installed'], $conditions['module_installed'] > 0],
-            ['SSL modules active', (string) $conditions['module_active'], $conditions['module_active'] > 0],
-            ['API credentials configured', $conditions['module_configured'] ? 'Yes' : 'No', (bool) $conditions['module_configured']],
-            ['Visible SSL products', (string) $conditions['ssl_products'], $conditions['ssl_products'] > 0],
-            ['Sellable SSL products', (string) $conditions['ssl_products_sellable'], $conditions['ssl_products_sellable'] > 0],
+            ['SSL modules installed', $conditions['module_installed']],
+            ['SSL modules active', $conditions['module_active']],
+            ['Active module configured', $conditions['module_configured']],
+            ['Visible SSL products', $conditions['ssl_products']],
+            ['Sellable SSL products', $conditions['ssl_products_sellable']],
         ];
 
         $table = '<table style="width:100%;border-collapse:collapse;font-size:13px;">';
-        foreach ($rows as [$label, $value, $ok]) {
+        foreach ($rows as [$label, $value]) {
+            if ($value === null) {
+                continue;
+            }
+            $ok = (bool) $value;
+            $value = is_bool($value) ? ($value ? 'Yes' : 'No') : (string) $value;
             $table .= '<tr>'
                 .'<td style="padding:8px 10px;border-bottom:1px solid var(--border);color:var(--pn-muted);">'.e($label).'</td>'
                 .'<td style="padding:8px 10px;border-bottom:1px solid var(--border);font-weight:600;">'.e($value).'</td>'
@@ -164,7 +180,7 @@ class SslNavVisibilityModule implements AddonModuleInterface
                 .'<span style="font-size:12px;color:var(--pn-muted);">mode: '.$mode.'</span>'
             .'</div>'
             .'<p style="font-size:13px;color:var(--pn-muted);margin:0 0 14px;">'.e($status['reason']).'</p>'
-            .$table
+            .($conditions['module_active'] !== null || $conditions['ssl_products'] !== null ? $table : '')
             .'<p style="font-size:12px;color:var(--pn-muted);margin:14px 0 0;">'
             .'The link is hidden with a stylesheet added to the client area head, so no core file is changed. '
             .'The SSL page itself stays reachable by URL for customers who already have certificates.'

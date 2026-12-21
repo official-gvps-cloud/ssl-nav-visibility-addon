@@ -2,7 +2,7 @@
 
 Hides the **SSL** entry in the client-area navigation while SSL cannot be sold, and shows it again once you have a configured SSL module and a sellable SSL product. No core file is edited.
 
-Version 1.0.0 · Author GVPS · Updated 2026-12-14. There is no manifest: the addon registers itself through its class (`SslNavVisibilityModule`).
+Version 1.0.1 · Author GVPS · Updated 2026-12-20. There is no manifest: the addon registers itself through its class (`SslNavVisibilityModule`).
 
 ## Contents
 
@@ -27,7 +27,7 @@ Runs inside a PNLCS install and uses the platform classes `AddonSetting`, `Produ
 
 ## Install
 
-Extract `dist/ssl-nav-visibility-addon-1.0.0.zip` into `modules/Addons` — the archive already contains the top-level `SslNavVisibility/` folder. Then activate **SSL Nav Visibility** under **Extensions** (or Setup → Modules → Addons) and open its page to see the current state and change the mode.
+Extract the release archive into `modules/Addons` — the archive already contains the top-level `SslNavVisibility/` folder. Then activate **SSL Nav Visibility** under **Extensions** (or Setup → Modules → Addons) and open its page to see the current state and change the mode.
 
 The addon has no tables and no dependencies; activation is just a switch.
 
@@ -39,17 +39,19 @@ The addon has no tables and no dependencies; activation is just a switch.
 | Require an active, configured SSL module | On | Hides while no SSL module is active or its required API fields are empty. |
 | Require a sellable SSL product | On | Hides while no visible, non-retired, in-stock, priced SSL product exists in a visible product group. |
 
-In **Automatic** mode the link is hidden when any enabled requirement fails. With both requirements on (the default), the link appears only when SSL is actually sellable.
+In **Automatic** mode the link is hidden when any enabled requirement fails. With both requirements on (the default), the product must use an active module with all required settings. Core saves each field under its outer config key, so keyed fields (including GoGetSSL) are read from that key; numeric list entries fall back to a declared `name`, and unnamed numeric entries are ignored. The check reads stored values locally; it does not authenticate with a provider. Product-only mode requires a module assignment without checking credentials. With both checks off the link is shown and readiness checks are skipped.
 
 ## How it hides the link
 
-The addon registers a callback on `ClientAreaHeadOutput` (in `hooks.php`) and returns a small `<style>` block only when the decision is "hide". The selectors are scoped to navigation containers and built from the real route path (`/client/ssl`), so links elsewhere on the page — for example a certificate's own page links — are not affected. Core navbars (`.pn-nav`, `.pn-navbar`, `.main-nav__*`) and the Cloudzy sidebar (`.cz-nav`) and topbar (`.cz-navbar`) are covered. The `.pn-nav-item:has(...)`, `.cz-nav__group:has(...)` and `.cz-navbar__item:has(...)` rules also collapse the empty wrapper on browsers that support `:has()`; older browsers still hide the link itself.
+The `ClientAreaHeadOutput` hook returns a scoped `<style>` block when the decision is "hide". It matches links ending in the SSL route path (`/client/ssl`) inside core client navigation and Cloudzy's sidebar (`.cz-nav`), topbar (`.cz-navbar`) and dual-layout secondary column (`.cz-context`). Browsers supporting `:has()` also hide matching primary navigation wrappers and the Cloudzy context group (`.cz-context__group`), so the cosmetic group wrapper and its SSL label collapse too. The `.pn-mobile-menu` and `.main-nav__*` selectors are retained for compatibility; those containers do not carry SSL links in the stock 1.38 layout.
+
+Readiness results are reused within the request. Code changing module settings or products before a second check in the same request can call `SslNav::resetConditions()`. The hook skips the public homepage, legal documents and standard client login, registration and password reset pages.
 
 The SSL page and routes remain reachable by URL, which is what you want for customers who already own certificates; only the navigation entry is hidden.
 
 ## Admin page
 
-URL: `/admin/config/addons/modules/ssl_nav_visibility` (the sidebar entry is registered in `SslNavVisibilityModule::sidebar()`).
+URL: `/admin/config/addons/modules/ssl_nav_visibility`. The menu entry and route require `manage_products`.
 
 The page shows:
 
@@ -58,17 +60,19 @@ The page shows:
 - Whether API credentials are configured.
 - Visible SSL products and sellable SSL products.
 
-Settings are edited on the same page.
+Only enabled checks appear in automatic mode. Forced modes skip the readiness table. Settings are edited on the same page.
 
 ## What it does not do
 
 - It does not disable the SSL module, the store products or the SSL page.
-- It does not touch the admin area.
+- It leaves the admin SSL navigation unchanged.
 - It does not hide SSL links that are not in navigation.
 
 ## Compatibility
 
-Works with the core client layout and the Cloudzy theme sidebar. Themes that drop the SSL entry have nothing to hide. Every check is wrapped so a missing table or module can never break a client page.
+Works with the core client layout and Cloudzy layouts that emit `ClientAreaHeadOutput`. Hiding affects navigation only.
+
+For regression tests, run `php ../../../vendor/bin/phpunit -c phpunit.xml --do-not-cache-result` from this source directory inside PNLCS 1.38 with PDO SQLite enabled. Tests use an in-memory SQLite fixture, encrypted dummy credentials, the shipped GoGetSSL keyed field definitions and fake modules with string-keyed fields (including one that also declares a nested name), a named numeric field and an unnamed field; they check the settings core actually persists, module/product matching and request-scoped readiness caching.
 
 ## Troubleshooting
 
@@ -79,4 +83,5 @@ Works with the core client layout and the Cloudzy theme sidebar. Themes that dro
 
 | Version | Date | Changes |
 |---|---|---|
-| 1.0.0 | 2026-12-14 | Initial 1.0.0 release: automatic SSL nav hiding based on module readiness and sellable products; admin modes automatic, always show, always hide; works with the core client navigation and the Cloudzy theme sidebar and topbar, collapsing an empty nav group when the SSL entry is the only child. |
+| 1.0.1 | 2026-12-20 | Match product and configured module, support keyed and nested credential fields, reuse readiness checks, respect menu permissions and hide the Cloudzy dual-layout SSL link. Collapse the Cloudzy context-group wrapper and label alongside the hidden SSL link (N8 residual). |
+| 1.0.0 | 2026-12-14 | Initial automatic and forced modes for core client navigation and the Cloudzy sidebar and topbar. |

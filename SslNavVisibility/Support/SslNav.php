@@ -3,6 +3,7 @@
 namespace Modules\Addons\SslNavVisibility\Support;
 
 use App\Models\AddonSetting;
+use App\Models\Currency;
 use App\Models\Product;
 use App\Models\SslModuleSettings;
 use App\Services\Module\ModuleRegistry;
@@ -54,22 +55,61 @@ final class SslNav
     /**
      * The facts behind the decision, for the admin page.
      *
-     * @return array{module_installed: int, module_active: int, module_configured: bool, ssl_products: int, ssl_products_sellable: int}
+     * Disabled checks return null so the admin page can omit them.
      */
     public static function conditions(): array
     {
-        $moduleInstalled = 0;
-        $moduleActive = 0;
-        $moduleConfigured = false;
+        return self::evaluate(self::requireModule(), self::requireProduct());
+    }
 
+    public static function resetConditions(): void
+    {
+        if (app()->bound('request')) {
+            request()->attributes->remove(self::class);
+        }
+    }
+
+    private static function evaluate(bool $module, bool $product): array
+    {
+        $attributes = app()->bound('request') ? request()->attributes : null;
+        $key = (int) $module . ':' . (int) $product;
+        $cached = $attributes?->get(self::class, []);
+        if (isset($cached[$key])) {
+            return $cached[$key];
+        }
+
+        $configured = [];
+        $facts = [
+            'module_installed' => $module ? 0 : null,
+            'module_active' => $module ? 0 : null,
+            'module_configured' => $module ? false : null,
+            'ssl_products' => $product ? 0 : null,
+            'ssl_products_sellable' => $product ? 0 : null,
+        ];
+        if ($module) {
+            $configured = self::configuredModules($facts);
+            $facts['module_configured'] = $configured !== [];
+        }
+        if ($product) {
+            self::countProducts($facts, $module ? $configured : null);
+        }
+        $cached[$key] = $facts;
+        $attributes?->set(self::class, $cached);
+
+        return $facts;
+    }
+
+    private static function configuredModules(array &$facts): array
+    {
+        $ready = [];
         try {
             $registry = app(ModuleRegistry::class);
 
             $installed = $registry->sslModuleNames(true);
             $active = $registry->sslModuleNames(false);
 
-            $moduleInstalled = count($installed);
-            $moduleActive = count($active);
+            $facts['module_installed'] = count($installed);
+            $facts['module_active'] = count($active);
 
             // Configured means every required field of at least one active
             // SSL module has a value (the token, the API key...).
@@ -81,33 +121,46 @@ final class SslNav
                         continue;
                     }
 
-                    $configured = true;
-                    foreach ($module->getConfigFields() as $field) {
+                    $required = [];
+                    foreach ($module->getConfigFields() as $fieldName => $field) {
                         if (empty($field['required'])) {
                             continue;
                         }
-                        if (trim((string) SslModuleSettings::getSetting($name, (string) ($field['name'] ?? ''), '')) === '') {
-                            $configured = false;
-                            break;
+                        // Core's SSL settings form posts settings[<outer key>]
+                        // and ConfigController persists that key, so a string
+                        // key wins even if the field declares a nested name.
+                        // Numeric list entries fall back to their declared name;
+                        // an unnamed numeric entry is not a saved setting.
+                        $setting = is_string($fieldName) && $fieldName !== ''
+                            ? $fieldName
+                            : (is_string($field['name'] ?? null) ? $field['name'] : '');
+                        if ($setting !== '') {
+                            $required[] = $setting;
                         }
                     }
-
-                    if ($configured) {
-                        $moduleConfigured = true;
-                        break;
+                    if ($required) {
+                        $settings = SslModuleSettings::where('module', $name)
+                            ->whereIn('setting', $required)->get()->pluck('value', 'setting');
+                        foreach ($required as $setting) {
+                            if ($setting === '' || trim((string) $settings->get($setting)) === '') {
+                                continue 2;
+                            }
+                        }
                     }
+                    $ready[strtolower(trim($name))] = true;
                 } catch (\Throwable) {
                     // One broken module must not blank the others.
-                    $configured = false;
                 }
             }
         } catch (\Throwable) {
             // Module registry or settings not available: treat as no SSL.
         }
 
-        $products = 0;
-        $sellable = 0;
+        return $ready;
+    }
 
+    private static function countProducts(array &$facts, ?array $configured): void
+    {
         try {
             $rows = Product::query()
                 ->whereRaw('LOWER(type) = ?', ['ssl'])
@@ -116,33 +169,24 @@ final class SslNav
                 ->with(['pricing', 'terms'])
                 ->get();
 
-            $products = $rows->count();
-            $sellable = $rows->filter(function (Product $product): bool {
-                return trim((string) $product->ssl_module) !== ''
+            $facts['ssl_products'] = $rows->count();
+            $currencyId = $rows->isEmpty() ? null : Currency::getDefault()?->id;
+            $facts['ssl_products_sellable'] = $rows->filter(function (Product $product) use ($configured, $currencyId): bool {
+                $name = strtolower(trim((string) $product->ssl_module));
+                return $name !== ''
+                    && ($configured === null || isset($configured[$name]))
                     && ! $product->outOfStock()
-                    && $product->pricedCycles() !== [];
+                    && $product->pricedCycles($currencyId) !== [];
             })->count();
         } catch (\Throwable) {
             // Products table unavailable: no sellable product.
         }
-
-        return [
-            'module_installed' => $moduleInstalled,
-            'module_active' => $moduleActive,
-            'module_configured' => $moduleConfigured,
-            'ssl_products' => $products,
-            'ssl_products_sellable' => $sellable,
-        ];
     }
 
     public static function shouldHide(): bool
     {
         try {
-            return match (self::mode()) {
-                self::MODE_SHOW => false,
-                self::MODE_HIDE => true,
-                default => self::autoShouldHide(),
-            };
+            return self::status()['hide'];
         } catch (\Throwable) {
             // Never hide the link because of an addon bug.
             return false;
@@ -154,28 +198,7 @@ final class SslNav
      */
     public static function reason(): string
     {
-        $mode = self::mode();
-
-        if ($mode === self::MODE_HIDE) {
-            return 'Always hide is selected.';
-        }
-        if ($mode === self::MODE_SHOW) {
-            return 'Always show is selected.';
-        }
-
-        $c = self::conditions();
-
-        if (self::requireModule() && $c['module_active'] < 1) {
-            return 'No SSL module is active.';
-        }
-        if (self::requireModule() && ! $c['module_configured']) {
-            return 'The active SSL module has no API credentials yet.';
-        }
-        if (self::requireProduct() && $c['ssl_products_sellable'] < 1) {
-            return 'No sellable SSL product exists (visible, in stock, priced).';
-        }
-
-        return 'SSL is available to sell, so the link is shown.';
+        return self::status()['reason'];
     }
 
     /**
@@ -183,7 +206,19 @@ final class SslNav
      */
     public static function headHtml(): string
     {
-        if (! self::shouldHide()) {
+        try {
+            // These layouts carry no client navigation. The SSL page and the
+            // rest of the client area are deliberately not listed.
+            if (app()->bound('request') && request()->routeIs(
+                'home', 'legal.*', 'client.login', 'client.register', 'client.password.request', 'client.password.reset'
+            )) {
+                return '';
+            }
+            $status = self::status();
+        } catch (\Throwable) {
+            return '';
+        }
+        if (! $status['hide']) {
             return '';
         }
 
@@ -197,7 +232,7 @@ final class SslNav
             $path = '/client/ssl';
         }
 
-        return self::stylesheet($path, self::mode());
+        return self::stylesheet($path, $status['mode']);
     }
 
     /**
@@ -208,7 +243,7 @@ final class SslNav
     {
         $path = '/'.ltrim($path, '/');
         // The path is app-generated; strip what would end the CSS string.
-        $path = str_replace(['"', '\\', "\n", "\r"], '', $path);
+        $path = str_replace(['"', "'", '\\', "\n", "\r", '<', '>'], '', $path);
 
         $mode = preg_replace('/[^a-z_]/', '', $mode) ?: self::MODE_AUTO;
         $href = 'a[href$="'.$path.'"]';
@@ -226,13 +261,15 @@ final class SslNav
             // layout uses .cz-navbar.
             .'#cz-sidebar .cz-nav '.$href.','
             .'#cz-sidebar .cz-nav__sub '.$href.','
-            .'.cz-navbar '.$href
+            .'.cz-navbar '.$href.','
+            .'.cz-context '.$href
             .'{display:none !important}'
             // Collapse the empty wrapper too, where :has() is supported.
             .'.pn-nav-item:has(> '.$href.'),'
             .'.main-nav__item:has(> '.$href.'),'
             .'#cz-sidebar .cz-nav__group:has(> '.$href.'),'
-            .'.cz-navbar__item:has(> '.$href.')'
+            .'.cz-navbar__item:has(> '.$href.'),'
+            .'.cz-context .cz-context__group:has(> '.$href.')'
             .'{display:none !important}'
             .'</style>';
     }
@@ -244,27 +281,24 @@ final class SslNav
      */
     public static function status(): array
     {
-        return [
-            'mode' => self::mode(),
-            'hide' => self::shouldHide(),
-            'reason' => self::reason(),
-            'conditions' => self::conditions(),
-        ];
-    }
+        $mode = self::mode();
+        $module = $mode === self::MODE_AUTO && self::requireModule();
+        $product = $mode === self::MODE_AUTO && self::requireProduct();
+        $conditions = self::evaluate($module, $product);
+        [$hide, $reason] = match (true) {
+            $mode === self::MODE_HIDE => [true, 'Always hide is selected.'],
+            $mode === self::MODE_SHOW => [false, 'Always show is selected.'],
+            ! $module && ! $product => [false, 'Both automatic checks are disabled. The link is shown.'],
+            $module && ! $conditions['module_active'] => [true, 'No SSL module is active.'],
+            $module && ! $conditions['module_configured'] => [true, 'No active SSL module has all required settings.'],
+            $product && ! $conditions['ssl_products_sellable'] => [true, $module
+                ? 'No sellable SSL product uses an active, configured module.'
+                : 'No visible, in-stock, priced SSL product has a module assigned.'],
+            $module && $product => [false, 'SSL is available to sell, so the link is shown.'],
+            default => [false, 'The enabled automatic check passed. The link is shown.'],
+        };
 
-    private static function autoShouldHide(): bool
-    {
-        $conditions = self::conditions();
-
-        if (self::requireModule() && ($conditions['module_active'] < 1 || ! $conditions['module_configured'])) {
-            return true;
-        }
-
-        if (self::requireProduct() && $conditions['ssl_products_sellable'] < 1) {
-            return true;
-        }
-
-        return false;
+        return compact('mode', 'hide', 'reason', 'conditions');
     }
 
     private static function flag(string $key, bool $default): bool
