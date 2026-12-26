@@ -7,6 +7,7 @@ use App\Models\Currency;
 use App\Models\Product;
 use App\Models\SslModuleSettings;
 use App\Services\Module\ModuleRegistry;
+use App\Support\Module\ConfigScope;
 
 /**
  * Decides whether the SSL entry belongs in the client navigation, and draws
@@ -121,16 +122,31 @@ final class SslNav
                         continue;
                     }
 
+                    // PNLCS 1.39+ renders, validates and saves an SSL module
+                    // from configSchema('ssl') first; getConfigFields() is the
+                    // legacy fallback. Follow the same order so a schema-only
+                    // module is checked against its declared fields.
+                    $fields = [];
+                    try {
+                        $fields = $registry->configFields('ssl', $name, ConfigScope::Ssl);
+                    } catch (\Throwable) {
+                        $fields = [];
+                    }
+                    if ($fields === []) {
+                        $fields = (array) $module->getConfigFields();
+                    }
+
                     $required = [];
-                    foreach ($module->getConfigFields() as $fieldName => $field) {
-                        if (empty($field['required'])) {
+                    foreach ($fields as $fieldName => $field) {
+                        if (! is_array($field) || empty($field['required'])) {
                             continue;
                         }
                         // Core's SSL settings form posts settings[<outer key>]
                         // and ConfigController persists that key, so a string
                         // key wins even if the field declares a nested name.
-                        // Numeric list entries fall back to their declared name;
-                        // an unnamed numeric entry is not a saved setting.
+                        // Numeric list entries fall back to their declared name
+                        // (normalized schema fields); an unnamed numeric entry
+                        // is not a saved setting.
                         $setting = is_string($fieldName) && $fieldName !== ''
                             ? $fieldName
                             : (is_string($field['name'] ?? null) ? $field['name'] : '');

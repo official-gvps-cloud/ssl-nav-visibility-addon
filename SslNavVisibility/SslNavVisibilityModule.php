@@ -33,7 +33,7 @@ class SslNavVisibilityModule implements AddonModuleInterface
 
     public function getVersion(): string
     {
-        return '1.0.1';
+        return '1.0.2';
     }
 
     public function getAuthor(): string
@@ -47,6 +47,15 @@ class SslNavVisibilityModule implements AddonModuleInterface
     public function changelog(): array
     {
         return [
+            [
+                'version' => '1.0.2',
+                'date' => '2026-12-26',
+                'changes' => [
+                    'Hardens the readiness check: required SSL fields are read from configSchema(\'ssl\') first with getConfigFields() as the fallback (like 1.39+ core), so a schema-only module with empty credentials is no longer counted as configured.',
+                    'Admin readiness table row separators use var(--border, var(--pn-border)), staying visible in the 1.40 light and dark admin themes.',
+                    'Documents PNLCS 1.40.0 compatibility (1.38.0 still supported); the 1.40 client layout is unchanged from 1.38.',
+                ],
+            ],
             [
                 'version' => '1.0.1',
                 'date' => '2026-12-20',
@@ -166,9 +175,9 @@ class SslNavVisibilityModule implements AddonModuleInterface
             $ok = (bool) $value;
             $value = is_bool($value) ? ($value ? 'Yes' : 'No') : (string) $value;
             $table .= '<tr>'
-                .'<td style="padding:8px 10px;border-bottom:1px solid var(--border);color:var(--pn-muted);">'.e($label).'</td>'
-                .'<td style="padding:8px 10px;border-bottom:1px solid var(--border);font-weight:600;">'.e($value).'</td>'
-                .'<td style="padding:8px 10px;border-bottom:1px solid var(--border);text-align:right;">'.$badge($ok).'</td>'
+                .'<td style="padding:8px 10px;border-bottom:1px solid var(--border, var(--pn-border));color:var(--pn-muted);">'.e($label).'</td>'
+                .'<td style="padding:8px 10px;border-bottom:1px solid var(--border, var(--pn-border));font-weight:600;">'.e($value).'</td>'
+                .'<td style="padding:8px 10px;border-bottom:1px solid var(--border, var(--pn-border));text-align:right;">'.$badge($ok).'</td>'
                 .'</tr>';
         }
         $table .= '</table>';

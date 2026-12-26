@@ -2,6 +2,7 @@
 
 namespace Modules\Addons\SslNavVisibility\Tests;
 
+use App\Contracts\ModuleConfigProviderInterface;
 use App\Contracts\SslModuleInterface;
 use App\Models\AddonSetting;
 use App\Models\Currency;
@@ -21,6 +22,7 @@ use Illuminate\Http\Request;
 use Illuminate\Routing\Router;
 use Illuminate\Routing\UrlGenerator;
 use Illuminate\Support\Facades\Facade;
+use Modules\Addons\SslNavVisibility\SslNavVisibilityModule;
 use Modules\Addons\SslNavVisibility\Support\SslNav;
 use Modules\Ssl\GoGetSSL\GoGetSslModule;
 use PHPUnit\Framework\TestCase;
@@ -266,6 +268,112 @@ class SslNavConditionsTest extends TestCase
         $this->assertTrue($conditions['module_configured']);
     }
 
+    public function test_schema_only_module_without_credentials_is_not_configured(): void
+    {
+        $this->setFlags();
+        $fake = new FakeSslModule('schemassl', [], [
+            ['name' => 'api_username', 'type' => 'text', 'required' => true],
+            ['name' => 'api_password', 'type' => 'password', 'required' => true],
+        ]);
+        self::$container->instance(FakeSslModule::class, $fake);
+        $this->registry(['schemassl' => FakeSslModule::class]);
+        $this->store();
+        $this->product(['ssl_module' => 'schemassl']);
+
+        $conditions = SslNav::conditions();
+
+        $this->assertFalse($conditions['module_configured']);
+        $this->assertSame(1, $conditions['ssl_products']);
+        $this->assertSame(0, $conditions['ssl_products_sellable']);
+        $this->assertTrue(SslNav::shouldHide());
+    }
+
+    public function test_schema_only_module_with_all_required_credentials_is_configured(): void
+    {
+        $this->setFlags();
+        $fake = new FakeSslModule('schemassl', [], [
+            ['name' => 'api_username', 'type' => 'text', 'required' => true],
+            ['name' => 'api_password', 'type' => 'password', 'required' => true],
+        ]);
+        self::$container->instance(FakeSslModule::class, $fake);
+        $this->registry(['schemassl' => FakeSslModule::class]);
+        $this->store();
+
+        SslModuleSettings::create(['module' => 'schemassl', 'setting' => 'api_username', 'value' => 'dummy-user']);
+        SslModuleSettings::create(['module' => 'schemassl', 'setting' => 'api_password', 'value' => 'dummy-pass']);
+        $this->product(['ssl_module' => 'schemassl']);
+
+        $conditions = SslNav::conditions();
+
+        $this->assertTrue($conditions['module_configured']);
+        $this->assertSame(1, $conditions['ssl_products_sellable']);
+        $this->assertFalse(SslNav::shouldHide());
+
+        // A blank stored credential must not count as configured.
+        SslModuleSettings::where('module', 'schemassl')->where('setting', 'api_password')->update(['value' => '']);
+        SslNav::resetConditions();
+        $this->assertFalse(SslNav::conditions()['module_configured']);
+    }
+
+    public function test_schema_fields_take_precedence_over_legacy_fields(): void
+    {
+        $this->setFlags();
+        $fake = new FakeSslModule('bothssl', [
+            'legacy_token' => ['required' => true],
+        ], [
+            ['name' => 'schema_key', 'type' => 'text', 'required' => true],
+        ]);
+        self::$container->instance(FakeSslModule::class, $fake);
+        $this->registry(['bothssl' => FakeSslModule::class]);
+        $this->store();
+        $this->product(['ssl_module' => 'bothssl']);
+
+        // Core renders and saves the schema, so a legacy-only value does not
+        // make the module ready.
+        SslModuleSettings::create(['module' => 'bothssl', 'setting' => 'legacy_token', 'value' => 'dummy-legacy']);
+        $this->assertFalse(SslNav::conditions()['module_configured']);
+
+        // The schema's own key satisfies the readiness check on its own.
+        SslModuleSettings::where('module', 'bothssl')->delete();
+        SslModuleSettings::create(['module' => 'bothssl', 'setting' => 'schema_key', 'value' => 'dummy-schema']);
+        SslNav::resetConditions();
+        $conditions = SslNav::conditions();
+        $this->assertTrue($conditions['module_configured']);
+        $this->assertSame(1, $conditions['ssl_products_sellable']);
+    }
+
+    public function test_empty_schema_falls_back_to_legacy_fields(): void
+    {
+        $this->setFlags();
+        $fake = new FakeSslModule('fallbackssl', [
+            'api_token' => ['required' => true],
+        ]);
+        self::$container->instance(FakeSslModule::class, $fake);
+        $this->registry(['fallbackssl' => FakeSslModule::class]);
+        $this->store();
+        $this->product(['ssl_module' => 'fallbackssl']);
+
+        $this->assertFalse(SslNav::conditions()['module_configured']);
+
+        SslModuleSettings::create(['module' => 'fallbackssl', 'setting' => 'api_token', 'value' => 'dummy-token']);
+        SslNav::resetConditions();
+        $conditions = SslNav::conditions();
+        $this->assertTrue($conditions['module_configured']);
+        $this->assertSame(1, $conditions['ssl_products_sellable']);
+    }
+
+    public function test_admin_table_borders_use_the_pn_border_fallback(): void
+    {
+        $this->setFlags();
+
+        $html = (new SslNavVisibilityModule)->output(
+            Request::create('/admin/config/addons/modules/ssl_nav_visibility')
+        );
+
+        $this->assertStringContainsString('border-bottom:1px solid var(--border, var(--pn-border))', $html);
+        $this->assertStringNotContainsString('var(--border)', $html);
+    }
+
     public function test_a_product_using_another_module_is_visible_but_not_sellable(): void
     {
         $this->setFlags();
@@ -417,10 +525,19 @@ class SslNavConditionsTest extends TestCase
 
 /**
  * Minimal SSL module double: only the name and declared fields matter here.
+ *
+ * A module may declare its form through configSchema('ssl') (PNLCS 1.39+),
+ * through the legacy getConfigFields() list, or both; the constructor takes
+ * the legacy fields and the schema fields separately so tests can exercise
+ * each path.
  */
-final class FakeSslModule implements SslModuleInterface
+final class FakeSslModule implements SslModuleInterface, ModuleConfigProviderInterface
 {
-    public function __construct(private string $moduleName, private array $fields) {}
+    public function __construct(
+        private string $moduleName,
+        private array $fields,
+        private array $schema = [],
+    ) {}
 
     public function getModuleName(): string
     {
@@ -430,6 +547,16 @@ final class FakeSslModule implements SslModuleInterface
     public function getConfigFields(): array
     {
         return $this->fields;
+    }
+
+    public function configSchema(string $scope): array
+    {
+        return $scope === 'ssl' ? $this->schema : [];
+    }
+
+    public function credentialRequirement(): array
+    {
+        return ['kind' => 'none', 'required' => false, 'fields' => []];
     }
 
     public function testConnection(): bool
